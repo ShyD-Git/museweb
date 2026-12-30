@@ -158,7 +158,8 @@ final class Watcher {
     static let shared = Watcher()
     private var player: AVAudioPlayer?
     private var timer: Timer?
-    private var base = -1, last = -1, quiet = 0, ticks = 0
+    private var base: String?
+    private var last = "", quiet = 0, ticks = 0
     private var ready = false
 
     func setup() {
@@ -182,7 +183,7 @@ final class Watcher {
             player?.numberOfLoops = -1
             player?.play()
         } catch { note("audio error \(error)") }
-        base = -1; last = -1; quiet = 0; ticks = 0
+        base = nil; last = ""; quiet = 0; ticks = 0
         note("background")
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in self.tick() }
@@ -196,59 +197,33 @@ final class Watcher {
     private func tick() {
         ticks += 1
         if ticks > 600 { note("timeout"); stop(); return }
-        Web.current?.evaluateJavaScript("(() => { const t = (document.querySelector('main') || document.body).innerText; return /đang phản hồi/i.test(t.slice(-300)) ? -t.length : t.length })()") { result, error in
-            guard self.timer != nil || self.ticks == 1 else { return }
-            guard let raw = result as? Int else { note("js error \(String(describing: error))"); return }
-            let n = abs(raw)
-            if self.base < 0 { self.base = n }
-            if raw < 0 { self.quiet = 0; self.last = -1; return }
-            if n != self.last { self.last = n; self.quiet = 0; note("len \(n)") } else { self.quiet += 1 }
-            if n - self.base > 10 && self.quiet >= 5 { self.send() }
-        }
-    }
-
-    private func send() {
-        timer?.invalidate(); timer = nil
+        if ticks % 10 == 0 { note("alive \(ticks)") }
         let js = """
         (() => {
-          const root = document.querySelector('main') || document.body;
-          const bubbles = [...root.querySelectorAll('div')].filter(el => {
-            const s = getComputedStyle(el), r = el.getBoundingClientRect();
-            return s.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(s.borderTopLeftRadius) >= 12
-              && r.width > 40 && r.width < innerWidth * 0.95 && r.left < innerWidth * 0.2
-              && !el.querySelector('textarea, input, button, [contenteditable]')
-              && el.innerText.trim().length > 0;
-          });
-          const el = bubbles[bubbles.length - 1];
-          if (el) return el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 180);
-          const lines = root.innerText.split('\\n').map(s => s.trim())
-            .filter(s => s.length > 3 && !/đang phản hồi/i.test(s));
-          return (lines[lines.length - 1] || '').slice(0, 180);
+          const all = document.querySelectorAll('[data-hatch-assistant-message-body=true]');
+          const el = all[all.length - 1];
+          const pill = document.querySelector('[data-hatch-avatar-accessory=status-pill]');
+          return [el ? el.innerText.replace(/\\s+/g, ' ').trim() : '',
+                  /đang phản hồi/i.test(pill ? pill.innerText : '')];
         })()
         """
-        guard let web = Web.current else { post(""); return }
-        let dump = """
-        (() => {
-          const out = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-          let node;
-          while ((node = walker.nextNode())) {
-            const text = node.textContent.trim();
-            if (!text || node.parentElement.closest('script, style')) continue;
-            const path = [];
-            for (let e = node.parentElement; e && path.length < 6; e = e.parentElement) {
-              const data = [...e.attributes].filter(a => a.name.startsWith('data-') || a.name === 'role' || a.name === 'aria-label')
-                .map(a => `[${a.name}=${a.value.slice(0, 30)}]`).join('');
-              path.push(e.tagName.toLowerCase() + '.' + String(e.getAttribute('class') || '').slice(0, 60) + data);
+        Web.current?.evaluateJavaScript(js) { result, error in
+            guard self.timer != nil else { return }
+            guard let list = result as? [Any], list.count == 2,
+                  let text = list[0] as? String, let busy = list[1] as? Bool else {
+                note("js error \(String(describing: error))"); return
             }
-            out.push(text.slice(0, 40) + ' || ' + path.join(' < '));
-          }
-          return out.slice(-12).join('\\n');
-        })()
-        """
-        web.evaluateJavaScript(dump) { result, _ in note("dom:\n\(result as? String ?? "none")") }
-        web.evaluateJavaScript(js) { result, error in
-            if let error { note("body error \(error)") }
-            self.post(result as? String ?? "")
+            if self.base == nil {
+                self.base = text; self.last = text
+                note("base \(text.count), busy \(busy)")
+            }
+            if text != self.last { note("changed \(text.count), busy \(busy)") }
+            if text != self.last || busy { self.last = text; self.quiet = 0; return }
+            self.quiet += 1
+            if text != self.base && !text.isEmpty && self.quiet >= 3 {
+                self.timer?.invalidate(); self.timer = nil
+                self.post(String(text.prefix(180)))
+            }
         }
     }
 
