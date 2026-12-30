@@ -1,6 +1,9 @@
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
+import AVFoundation
+import UserNotifications
+import PhotosUI
 
 
 func note(_ text: String) {
@@ -24,9 +27,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = UIHostingController(rootView: Web().background(Color(.systemBackground)).modifier(Inbox()))
+        window.rootViewController = UIHostingController(rootView: Web().background(Color(.systemBackground)).modifier(Inbox()).modifier(QuickPick()))
         window.makeKeyAndVisible()
         self.window = window
+        Watcher.shared.setup()
         receive(options.urlContexts)
     }
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) { receive(contexts) }
@@ -56,6 +60,7 @@ struct Web: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
+        if #available(iOS 17.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
         let view = WKWebView(frame: .zero, configuration: config)
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
@@ -145,6 +150,201 @@ struct Inbox: ViewModifier {
             note("js \(result)")
             if case .success(let value) = result, value as? Bool == true { return }
             message = saved
+        }
+    }
+}
+
+final class Watcher {
+    static let shared = Watcher()
+    private var player: AVAudioPlayer?
+    private var timer: Timer?
+    private var base = -1, last = -1, quiet = 0, ticks = 0
+    private var ready = false
+
+    func setup() {
+        guard !ready else { return }
+        ready = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            note("notify permission \(ok)")
+        }
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in self.start() }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in self.stop() }
+    }
+
+    private func start() {
+        stop()
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, options: .mixWithOthers)
+            try session.setActive(true)
+            player = try AVAudioPlayer(data: silence())
+            player?.numberOfLoops = -1
+            player?.play()
+        } catch { note("audio error \(error)") }
+        base = -1; last = -1; quiet = 0; ticks = 0
+        note("background")
+        tick()
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in self.tick() }
+    }
+
+    private func stop() {
+        timer?.invalidate(); timer = nil
+        player?.stop(); player = nil
+    }
+
+    private func tick() {
+        ticks += 1
+        if ticks > 120 { note("timeout"); stop(); return }
+        Web.current?.evaluateJavaScript("(document.querySelector('main') || document.body).innerText.length") { result, error in
+            guard self.timer != nil || self.ticks == 1 else { return }
+            guard let n = result as? Int else { note("js error \(String(describing: error))"); return }
+            if self.base < 0 { self.base = n }
+            if n != self.last { self.last = n; self.quiet = 0; note("len \(n)") } else { self.quiet += 1 }
+            if n - self.base > 40 && self.quiet >= 3 { self.send() }
+        }
+    }
+
+    private func send() {
+        timer?.invalidate(); timer = nil
+        let js = """
+        (() => {
+          const all = document.querySelectorAll('[data-message-author-role="assistant"]');
+          const el = all[all.length - 1];
+          const text = el ? el.innerText : (document.querySelector('main') || document.body).innerText.slice(-200);
+          return text.replace(/\\s+/g, ' ').trim().slice(0, 180);
+        })()
+        """
+        guard let web = Web.current else { post(""); return }
+        web.evaluateJavaScript(js) { result, error in
+            if let error { note("body error \(error)") }
+            self.post(result as? String ?? "")
+        }
+    }
+
+    private func post(_ body: String) {
+        let content = UNMutableNotificationContent()
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Muse"
+        content.title = "\(name) trả lời"
+        content.body = body.isEmpty ? "Có trả lời mới" : body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        note("sent, body \(body.count)")
+        stop()
+    }
+
+    private func silence() -> Data {
+        let size: UInt32 = 16000
+        var data = Data()
+        func text(_ s: String) { data.append(contentsOf: s.utf8) }
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        text("RIFF"); u32(36 + size); text("WAVEfmt "); u32(16)
+        u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
+        text("data"); u32(size); data.append(Data(count: Int(size)))
+        return data
+    }
+}
+
+struct QuickPick: ViewModifier {
+    @State private var show = false
+    @State private var items: [PhotosPickerItem] = []
+    @State private var failed = false
+    @AppStorage("pickX") private var x = 0.0
+    @AppStorage("pickY") private var y = 0.0
+    @GestureState private var drag = CGSize.zero
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                GeometryReader { geo in
+                    let left = -(geo.size.width - 68)
+                    let top = -(geo.size.height - 190)
+                    Image(systemName: "photo.on.rectangle")
+                        .foregroundStyle(.blue)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .contentShape(Circle())
+                        .offset(x: min(0, max(left, x + drag.width)),
+                                y: min(100, max(top, y + drag.height)))
+                        .onTapGesture { items = []; show = true }
+                        .gesture(
+                            DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                                .updating($drag) { value, state, _ in state = value.translation }
+                                .onEnded { value in
+                                    x = min(0, max(left, x + value.translation.width))
+                                    y = min(100, max(top, y + value.translation.height))
+                                }
+                        )
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 130)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+            }
+            .sheet(isPresented: $show) {
+                NavigationStack {
+                    PhotosPicker(selection: $items, maxSelectionCount: 6,
+                                 selectionBehavior: .continuousAndOrdered,
+                                 matching: .images) { EmptyView() }
+                        .photosPickerStyle(.inline)
+                        .photosPickerDisabledCapabilities(.selectionActions)
+                        .frame(minHeight: 0, maxHeight: .infinity)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Huỷ") { show = false }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Gắn (\(items.count))") {
+                                    let picked = items
+                                    show = false
+                                    Task { await attach(picked) }
+                                }
+                                .disabled(items.isEmpty)
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .alert("Không gắn được ảnh, hãy dùng nút +", isPresented: $failed) {
+                Button("OK", role: .cancel) {}
+            }
+    }
+
+    @MainActor private func attach(_ picked: [PhotosPickerItem]) async {
+        var files: [[String: String]] = []
+        for (index, item) in picked.enumerated() {
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data) else { note("photo load error"); continue }
+            let scale = min(1, 2048 / max(image.size.width, image.size.height))
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let jpeg = UIGraphicsImageRenderer(size: size, format: format)
+                .jpegData(withCompressionQuality: 0.85) { _ in
+                    image.draw(in: CGRect(origin: .zero, size: size))
+                }
+            files.append(["name": "anh-\(index + 1).jpg", "data": jpeg.base64EncodedString()])
+        }
+        guard !files.isEmpty, let web = Web.current else { failed = true; return }
+        let js = """
+        const list = [...document.querySelectorAll('input[type=file]')];
+        const el = list.find(e => !e.accept) || list[0];
+        if (!el) return false;
+        const dt = new DataTransfer();
+        for (const f of files) {
+          const bytes = Uint8Array.from(atob(f.data), c => c.charCodeAt(0));
+          dt.items.add(new File([bytes], f.name, { type: 'image/jpeg' }));
+        }
+        el.files = dt.files;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+        """
+        web.callAsyncJavaScript(js, arguments: ["files": files], in: nil, in: .page) { result in
+            note("photo js \(result)")
+            if case .success(let value) = result, value as? Bool == true { return }
+            failed = true
         }
     }
 }
