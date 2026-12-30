@@ -196,10 +196,12 @@ final class Watcher {
     private func tick() {
         ticks += 1
         if ticks > 600 { note("timeout"); stop(); return }
-        Web.current?.evaluateJavaScript("(document.querySelector('main') || document.body).innerText.length") { result, error in
+        Web.current?.evaluateJavaScript("(() => { const t = (document.querySelector('main') || document.body).innerText; return /đang phản hồi/i.test(t.slice(-300)) ? -t.length : t.length })()") { result, error in
             guard self.timer != nil || self.ticks == 1 else { return }
-            guard let n = result as? Int else { note("js error \(String(describing: error))"); return }
+            guard let raw = result as? Int else { note("js error \(String(describing: error))"); return }
+            let n = abs(raw)
             if self.base < 0 { self.base = n }
+            if raw < 0 { self.quiet = 0; self.last = -1; return }
             if n != self.last { self.last = n; self.quiet = 0; note("len \(n)") } else { self.quiet += 1 }
             if n - self.base > 10 && self.quiet >= 5 { self.send() }
         }
@@ -219,7 +221,8 @@ final class Watcher {
           });
           const el = bubbles[bubbles.length - 1];
           if (el) return el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 180);
-          const lines = root.innerText.split('\\n').map(s => s.trim()).filter(s => s.length > 3);
+          const lines = root.innerText.split('\\n').map(s => s.trim())
+            .filter(s => s.length > 3 && !/đang phản hồi/i.test(s));
           return (lines[lines.length - 1] || '').slice(0, 180);
         })()
         """
@@ -296,6 +299,11 @@ struct QuickPick: ViewModifier {
                         .offset(x: min(0, max(left, x + drag.width)),
                                 y: min(100, max(top, y + drag.height)))
                         .onTapGesture { items = []; show = true }
+                        .onLongPressGesture(minimumDuration: 1) {
+                            let file = URL.documentsDirectory.appendingPathComponent("log.txt")
+                            let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                            Web.current?.window?.rootViewController?.present(share, animated: true)
+                        }
                         .gesture(
                             DragGesture(minimumDistance: 8, coordinateSpace: .global)
                                 .updating($drag) { value, state, _ in state = value.translation }
