@@ -1,0 +1,19 @@
+name: build-ipa
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: |
+          for n in Muse2 Muse3; do
+            xcodebuild -project MuseWeb.xcodeproj -scheme $n -configuration Release -sdk iphoneos -derivedDataPath out CODE_SIGNING_ALLOWED=NO build
+            mkdir -p $n/Payload
+            cp -R out/Build/Products/Release-iphoneos/$n.app $n/Payload/
+            (cd $n && zip -r ../$n.ipa Payload)
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MuseWeb-ipa
+          path: "*.ipa"
