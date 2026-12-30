@@ -185,7 +185,7 @@ final class Watcher {
         base = -1; last = -1; quiet = 0; ticks = 0
         note("background")
         tick()
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in self.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in self.tick() }
     }
 
     private func stop() {
@@ -195,13 +195,13 @@ final class Watcher {
 
     private func tick() {
         ticks += 1
-        if ticks > 120 { note("timeout"); stop(); return }
+        if ticks > 600 { note("timeout"); stop(); return }
         Web.current?.evaluateJavaScript("(document.querySelector('main') || document.body).innerText.length") { result, error in
             guard self.timer != nil || self.ticks == 1 else { return }
             guard let n = result as? Int else { note("js error \(String(describing: error))"); return }
             if self.base < 0 { self.base = n }
             if n != self.last { self.last = n; self.quiet = 0; note("len \(n)") } else { self.quiet += 1 }
-            if n - self.base > 40 && self.quiet >= 3 { self.send() }
+            if n - self.base > 10 && self.quiet >= 5 { self.send() }
         }
     }
 
@@ -209,10 +209,16 @@ final class Watcher {
         timer?.invalidate(); timer = nil
         let js = """
         (() => {
-          const all = document.querySelectorAll('[data-message-author-role="assistant"]');
-          const el = all[all.length - 1];
-          const text = el ? el.innerText : (document.querySelector('main') || document.body).innerText.slice(-200);
-          return text.replace(/\\s+/g, ' ').trim().slice(0, 180);
+          const root = document.querySelector('main') || document.body;
+          const bubbles = [...root.querySelectorAll('div')].filter(el => {
+            const s = getComputedStyle(el), r = el.getBoundingClientRect();
+            return s.backgroundColor !== 'rgba(0, 0, 0, 0)' && parseFloat(s.borderTopLeftRadius) >= 12
+              && r.width > 40 && r.width < innerWidth * 0.95 && r.left < innerWidth * 0.2
+              && !el.querySelector('textarea, input, button, [contenteditable]')
+              && el.innerText.trim().length > 0;
+          });
+          const el = bubbles[bubbles.length - 1];
+          return el ? el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 180) : '';
         })()
         """
         guard let web = Web.current else { post(""); return }
