@@ -1,0 +1,25 @@
+name: MuseWeb
+options:
+  bundleIdPrefix: local.museweb
+targetTemplates:
+  Muse:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [App]
+    info:
+      path: Generated/${target_name}-Info.plist
+      properties:
+        CFBundleDisplayName: ${target_name}
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSMicrophoneUsageDescription: Voice input
+        NSCameraUsageDescription: Take photos to upload
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+targets:
+  Muse2:
+    templates: [Muse]
+  Muse3:
+    templates: [Muse]
