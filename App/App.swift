@@ -2,14 +2,48 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 
+
+func note(_ text: String) {
+    let file = URL.documentsDirectory.appendingPathComponent("log.txt")
+    let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+    try? (old + "\(Date()) \(text)\n").write(to: file, atomically: true, encoding: .utf8)
+}
+
+var pending: [URL] = []
+extension Notification.Name { static let incoming = Notification.Name("incoming") }
 @main
-struct MuseWebApp: App {
-    var body: some Scene {
-        WindowGroup {
-            Web()
-                .background(Color(.systemBackground))
-                .modifier(Inbox())
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = UIHostingController(rootView: Web().background(Color(.systemBackground)).modifier(Inbox()))
+        window.makeKeyAndVisible()
+        self.window = window
+        receive(options.urlContexts)
+    }
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) { receive(contexts) }
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        let inbox = URL.documentsDirectory.appendingPathComponent("Inbox")
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: inbox, includingPropertiesForKeys: nil)) ?? []
+        note("active v4, inbox: \(files.map(\.lastPathComponent))")
+        for file in files where !pending.contains(where: { $0.lastPathComponent == file.lastPathComponent }) {
+            pending.append(file)
         }
+        NotificationCenter.default.post(name: .incoming, object: nil)
+    }
+    private func receive(_ contexts: Set<UIOpenURLContext>) {
+        note("receive v3: \(contexts.count)")
+        pending += contexts.map(\.url)
+        NotificationCenter.default.post(name: .incoming, object: nil)
     }
 }
 
@@ -18,6 +52,7 @@ struct Web: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
+        note("start v2")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
@@ -45,11 +80,18 @@ struct Inbox: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onOpenURL { url in save(url) }
+            .onAppear { drain() }
+            .onReceive(NotificationCenter.default.publisher(for: .incoming)) { _ in drain() }
             .alert(message ?? "", isPresented: Binding(
                 get: { message != nil },
                 set: { if !$0 { message = nil } }
             )) { Button("OK", role: .cancel) {} }
+    }
+
+    private func drain() {
+        let urls = pending
+        pending = []
+        for url in urls { note("open \(url.absoluteString)"); save(url); if url.path.contains("/Inbox/") { try? FileManager.default.removeItem(at: url) } }
     }
 
     private func save(_ url: URL) {
@@ -67,11 +109,13 @@ struct Inbox: ViewModifier {
             try fm.copyItem(at: url, to: target)
             attach(target)
         } catch {
+            note("copy error \(error)")
             message = "Không lưu được: \(error.localizedDescription)"
         }
     }
 
     private func attach(_ file: URL) {
+        note("saved \(file.lastPathComponent)")
         let saved = "Đã lưu \(file.lastPathComponent), hãy đính kèm thủ công."
         guard let web = Web.current,
               let data = try? Data(contentsOf: file),
@@ -98,6 +142,7 @@ struct Inbox: ViewModifier {
                                                 "name": file.lastPathComponent,
                                                 "type": type],
                                 in: nil, in: .page) { result in
+            note("js \(result)")
             if case .success(let value) = result, value as? Bool == true { return }
             message = saved
         }
