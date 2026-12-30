@@ -15,6 +15,12 @@ targetTemplates:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSMicrophoneUsageDescription: Voice input
         NSCameraUsageDescription: Take photos to upload
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Any file
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.data]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
