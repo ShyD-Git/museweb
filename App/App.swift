@@ -218,10 +218,31 @@ final class Watcher {
               && el.innerText.trim().length > 0;
           });
           const el = bubbles[bubbles.length - 1];
-          return el ? el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 180) : '';
+          if (el) return el.innerText.replace(/\\s+/g, ' ').trim().slice(0, 180);
+          const lines = root.innerText.split('\\n').map(s => s.trim()).filter(s => s.length > 3);
+          return (lines[lines.length - 1] || '').slice(0, 180);
         })()
         """
         guard let web = Web.current else { post(""); return }
+        let dump = """
+        (() => {
+          const out = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const text = node.textContent.trim();
+            if (!text || node.parentElement.closest('script, style')) continue;
+            const path = [];
+            for (let e = node.parentElement; e && path.length < 6; e = e.parentElement) {
+              const data = [...e.attributes].filter(a => a.name.startsWith('data-') || a.name === 'role' || a.name === 'aria-label')
+                .map(a => `[${a.name}=${a.value.slice(0, 30)}]`).join('');
+              path.push(e.tagName.toLowerCase() + '.' + String(e.getAttribute('class') || '').slice(0, 60) + data);
+            }
+            out.push(text.slice(0, 40) + ' || ' + path.join(' < '));
+          }
+          return out.slice(-12).join('\\n');
+        })()
+        """
+        web.evaluateJavaScript(dump) { result, _ in note("dom:\n\(result as? String ?? "none")") }
         web.evaluateJavaScript(js) { result, error in
             if let error { note("body error \(error)") }
             self.post(result as? String ?? "")
