@@ -5,7 +5,7 @@ targetTemplates:
   Muse:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "17.0"
     sources: [App]
     info:
       path: Generated/${target_name}-Info.plist
@@ -23,6 +23,7 @@ targetTemplates:
           - CFBundleTypeName: Any file
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.data]
+        UIBackgroundModes: [audio]
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
